@@ -13,6 +13,44 @@ from tts.training import checkpointing, evaluation
 from tts.utils import configuration, custom_logging
 
 _PERFORMANCE_METRICS_STEP_OFFSET = 5
+_LORA_GRAD_CHECK_STEP = 1
+
+
+def _verify_lora_gradients(model: torch.nn.Module) -> None:
+    """Checks that LoRA parameters are receiving gradients after the first step.
+    Raises RuntimeError if any LoRA B weights have zero gradients, which
+    indicates the optimizer/backward pass is not updating them."""
+    lora_b_params = [
+        (name, p) for name, p in model.named_parameters()
+        if "lora_B" in name and p.requires_grad
+    ]
+    if not lora_b_params:
+        return
+
+    dead_params = []
+    alive_params = []
+    for name, p in lora_b_params:
+        if p.grad is None or p.grad.abs().max().item() == 0:
+            dead_params.append(name)
+        else:
+            alive_params.append(name)
+
+    logging.info(
+        "LoRA gradient check: %d/%d lora_B params have non-zero gradients.",
+        len(alive_params), len(lora_b_params),
+    )
+
+    if dead_params and not alive_params:
+        raise RuntimeError(
+            f"FATAL: ALL {len(dead_params)} LoRA B parameters have zero gradients. "
+            "The LoRA adapter is not being trained. Check optimizer compatibility "
+            "with quantized layers (e.g. use bitsandbytes AdamW8bit for QLoRA)."
+        )
+    elif dead_params:
+        logging.warning(
+            "%d/%d LoRA B params have zero gradients: %s",
+            len(dead_params), len(lora_b_params), dead_params[:5],
+        )
 
 
 def _running_average(old: float, new: float) -> float:
@@ -48,9 +86,12 @@ def _resume_from_checkpoint(
 
         if loaded_statistics:
             statistics = loaded_statistics
+            gradient_accumulation_steps = config.training.gradient_accumulation_steps
+            batches_to_skip = statistics.step * gradient_accumulation_steps
             logging.info(
-                "Checkpoint [%s] was loaded. Advancing dataloader iterator...",
+                "Checkpoint [%s] was loaded. Advancing dataloader by %d batches...",
                 checkpoint_file_to_resume_from,
+                batches_to_skip,
             )
 
             # TODO: find a more elegant solution to avoid using this.
@@ -58,13 +99,17 @@ def _resume_from_checkpoint(
             train_data_loader._dataloader.dataset.enable_fast_forwarding()
             train_data_loader_iterator = iter(train_data_loader)
 
-            for step_advanced in range(statistics.step):
-                if step_advanced and step_advanced % 10000 == 0:
+            for batch_advanced in range(batches_to_skip):
+                if batch_advanced and batch_advanced % 10000 == 0:
                     logging.info(
-                        "Already advanced dataloader iterator to step [%d]...",
-                        step_advanced,
+                        "Already advanced dataloader by %d batches...",
+                        batch_advanced,
                     )
-                next(train_data_loader_iterator)
+                try:
+                    next(train_data_loader_iterator)
+                except StopIteration:
+                    train_data_loader_iterator = iter(train_data_loader)
+                    next(train_data_loader_iterator)
 
             train_data_loader._dataloader.dataset.disable_fast_forwarding()
             train_data_loader_iterator = iter(train_data_loader)
@@ -182,8 +227,8 @@ def run(
     val_data_loader: torch.utils.data.DataLoader,
     train_dataset_names: list[str],
     use_wandb: bool,
-) -> custom_logging.Statistics:
-    """Implements training loop with loss values computed per batch."""
+) -> tuple[custom_logging.Statistics, bool]:
+    """Implements training loop with loss values computed per batch. Returns (statistics, completed_successfully)."""
     total_training_steps = config.dataset.total_training_steps
     steps_per_epoch = config.dataset.steps_per_epoch
     eval_steps = config.training.eval_steps
@@ -216,6 +261,7 @@ def run(
     torch.cuda.empty_cache()
     fabric.barrier()
     keep_training = True
+    completed_successfully = False
     model.train()
     while keep_training:
         # Perform evaluation at the beginning to see the default performance.
@@ -223,7 +269,10 @@ def run(
         #       main rank's stats will be reported anyway.
         if val_data_loader is not None:
             if statistics.step == 0 or statistics.step % eval_steps == 0:
-                logging.info("Eval step %d: %s", statistics.step, "Starting evaluation")
+                logging.info(
+                    "Eval step %d: Starting evaluation (may take several minutes).",
+                    statistics.step,
+                )
                 fabric.barrier()
                 model.eval()
                 metrics = evaluation.compute_metrics(
@@ -270,10 +319,16 @@ def run(
             logging.info("Train batch runtime error: %s, stopping training.", str(e))
             keep_training = False
 
-        # Stop if needed.
         statistics.step += 1
+
+        if statistics.step == _LORA_GRAD_CHECK_STEP and not runtime_error:
+            _verify_lora_gradients(model)
+
         if statistics.step >= total_training_steps:
-            logging.info("Maximum number of steps reached. Stopping the training.")
+            logging.info(
+                "Maximum number of steps reached. Saving checkpoint and final model (may take 1-2 min)."
+            )
+            completed_successfully = True
             keep_training = False
 
         if statistics.step >= _PERFORMANCE_METRICS_STEP_OFFSET:
@@ -283,7 +338,16 @@ def run(
                 old=running_data_reading_time, new=data_reading_time
             )
 
-        # Perform logging.
+        if (
+            total_training_steps - statistics.step <= 15
+            and statistics.step < total_training_steps
+        ):
+            logging.info(
+                "Step %d / %d (%.0f steps left).",
+                statistics.step,
+                total_training_steps,
+                total_training_steps - statistics.step,
+            )
         if statistics.step % logging_steps == 0:
             logs = custom_logging.get_logging_stats(
                 fabric,
@@ -306,7 +370,10 @@ def run(
         # TODO: best eval loss won't be saved if step isn't a multiple of eval_steps.
         #       also save the latest checkpoint if runtime error occurs
         if (save_steps > 0 and statistics.step % save_steps == 0) or runtime_error:
-            logging.info("Step [%d]: starting checkpointing...", statistics.step)
+            logging.info(
+                "Step [%d]: starting checkpointing (writing checkpoint file, may take 1-2 min)...",
+                statistics.step,
+            )
             with custom_logging.Timer() as t:
                 checkpoint_file = checkpointing.save_to_checkpoint(
                     fabric, model, config, optimizer, statistics
@@ -328,4 +395,4 @@ def run(
             )
             fabric.barrier()
 
-    return statistics
+    return statistics, completed_successfully

@@ -142,6 +142,10 @@ class TrainingConfig:
     # The number of workers to use for data loading.
     num_workers: int = 0
 
+    # Maximum number of training steps. If set, overrides the dataset-based
+    # epoch length as the stopping criterion.
+    max_steps: int | None = None
+
 
 @dataclasses.dataclass(frozen=True)
 class RLHFConfig:

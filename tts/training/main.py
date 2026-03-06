@@ -1,6 +1,7 @@
 """Main entry point for the Inworld Text-to-Speech training pipeline."""
 
 import os
+import sys
 import time
 from collections.abc import Sequence
 
@@ -60,8 +61,8 @@ def run_training(
     use_wandb: bool,
     pretraining_mode: bool,
     dry_run: bool,
-) -> None:
-    """Launches the training pipeline."""
+) -> bool:
+    """Launches the training pipeline. Returns True if training completed (max steps reached), False if stopped early (e.g. runtime error)."""
     modeling_params = config.modeling.parameters
     max_seq_len = modeling_params["max_seq_len"]
     is_lora = config.lora is not None
@@ -94,6 +95,7 @@ def run_training(
             vocab_size,
             deepspeed=deepspeed,
             gradient_checkpointing=config.training.gradient_checkpointing,
+            quantize_4bit=is_lora,
         )
         if is_lora:
             model = lora.apply_lora(model, config.lora)
@@ -156,7 +158,7 @@ def run_training(
             / fabric.world_size
             / config.training.gradient_accumulation_steps
         )
-        config.dataset.total_training_steps = steps_per_epoch
+        config.dataset.total_training_steps = config.training.max_steps or steps_per_epoch
         config.dataset.steps_per_epoch = steps_per_epoch
     logging.info(
         "Datasets were loaded in %.2f seconds. Config: %s.",
@@ -188,6 +190,7 @@ def run_training(
         learning_rate=config.training.learning_rate,
         betas=config.training.betas,
         weight_decay=config.training.weight_decay,
+        use_8bit=is_lora,
     )
     logging.info(
         "%s optimizer and cosine LR scheduler created with %d warmup steps.",
@@ -205,7 +208,7 @@ def run_training(
         data_sample = tts_datasets.prettify_data_sample(next(iter(train_data_loader)))
         print(model(**data_sample).loss)
         print("Dry run completed successfully!")
-        return
+        return True
 
     # ------------------ Quality validator. ------------------ #
     with custom_logging.Timer() as t:
@@ -222,7 +225,7 @@ def run_training(
 
     # ------------------ Training. ------------------ #
     logging.info("Starting training...")
-    final_statistics = training_loop.run(
+    final_statistics, completed_successfully = training_loop.run(
         fabric=fabric,
         model=model,
         train_data_loader=train_data_loader,
@@ -245,6 +248,8 @@ def run_training(
         statistics=final_statistics,
         checkpoint_name="final_model.pt",
     )
+
+    return completed_successfully
 
 
 def main(argv: Sequence[str]) -> None:
@@ -297,7 +302,7 @@ def main(argv: Sequence[str]) -> None:
 
     # ------------------ Launch training pipeline. ------------------ #
     with custom_logging.Timer() as t:
-        run_training(
+        completed_successfully = run_training(
             fabric=fabric,
             config=config,
             use_wandb=use_wandb,
@@ -309,6 +314,7 @@ def main(argv: Sequence[str]) -> None:
             "Dry run" if _DRY_RUN.value else "Training", t.get_duration()
         )
     )
+    sys.exit(0 if completed_successfully else 1)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,19 @@ from tts.core import constants, lora
 from tts.data import caching
 from tts.utils import configuration
 
-_ATTN_IMPLEMENTATION = "flash_attention_2"
+def _get_attn_implementation() -> str:
+    try:
+        from transformers.utils import is_flash_attn_2_available
+        if is_flash_attn_2_available():
+            import flash_attn  # noqa: F401
+            return "flash_attention_2"
+    except (ImportError, Exception):
+        pass
+    logging.warning("Flash attention 2 not available, falling back to SDPA.")
+    return "sdpa"
+
+
+_ATTN_IMPLEMENTATION = _get_attn_implementation()
 
 
 def _str_to_torch_dtype(dtype: str) -> torch.dtype:
@@ -29,13 +41,26 @@ def _str_to_torch_dtype(dtype: str) -> torch.dtype:
 
 
 def _construct_model(
-    model_name: str, torch_dtype: torch.dtype | str, vocab_size: int, cache_dir: str
+    model_name: str, torch_dtype: torch.dtype | str, vocab_size: int, cache_dir: str,
+    quantize_4bit: bool = False,
 ) -> torch.nn.Module:
+    load_kwargs = {
+        "torch_dtype": torch_dtype,
+        "attn_implementation": _ATTN_IMPLEMENTATION,
+        "cache_dir": cache_dir,
+    }
+    if quantize_4bit:
+        import bitsandbytes as bnb
+        load_kwargs["quantization_config"] = transformers.BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_compute_dtype=torch_dtype,
+            bnb_4bit_use_double_quant=True,
+            bnb_4bit_quant_type="nf4",
+        )
+        logging.info("Loading model in 4-bit quantized mode (QLoRA).")
     model = transformers.AutoModelForCausalLM.from_pretrained(
         model_name,
-        torch_dtype=torch_dtype,
-        attn_implementation=_ATTN_IMPLEMENTATION,
-        cache_dir=cache_dir,
+        **load_kwargs,
     )
 
     current_model_vocab_size = model.model.embed_tokens.weight.size(0)
@@ -122,6 +147,7 @@ def build_model(
     vocab_size: int,
     deepspeed: bool = False,
     gradient_checkpointing: bool = False,
+    quantize_4bit: bool = False,
 ) -> torch.nn.Module:
     """Builds a TTS model on top of a pre-trained LLM."""
     cache_dir = caching.get_hf_cache_dir()
@@ -131,15 +157,25 @@ def build_model(
         cache_dir,
     )
 
-    # TODO: debug why using DDP multi-GPU training leaks memory.
-    model_init_context = contextlib.nullcontext()
-    if fabric.world_size == 1 or deepspeed:
-        model_init_context = fabric.init_module()
-    with model_init_context:
+    if quantize_4bit:
+        import peft
         model = _construct_model(
-            model_name, _str_to_torch_dtype(precision), vocab_size, cache_dir
+            model_name, _str_to_torch_dtype(precision), vocab_size, cache_dir,
+            quantize_4bit=True,
         )
-    if gradient_checkpointing:
+        model = peft.prepare_model_for_kbit_training(
+            model, use_gradient_checkpointing=gradient_checkpointing,
+        )
+        logging.info("Prepared quantized model for k-bit training.")
+    else:
+        model_init_context = contextlib.nullcontext()
+        if fabric.world_size == 1 or deepspeed:
+            model_init_context = fabric.init_module()
+        with model_init_context:
+            model = _construct_model(
+                model_name, _str_to_torch_dtype(precision), vocab_size, cache_dir
+            )
+    if gradient_checkpointing and not quantize_4bit:
         logging.info("Enabling gradient checkpointing...")
         model.gradient_checkpointing_enable()
 

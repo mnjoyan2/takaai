@@ -11,6 +11,11 @@ from tts.utils import configuration, custom_logging
 
 # TODO: consider loading the tokenizer too to minimize human mistakes.
 # TODO: investigate why using this method with DDP reduces VRAM usage a bit.
+def _filter_state_dict_for_model(state_dict: dict, model: torch.nn.Module) -> dict:
+    model_keys = set(model.state_dict().keys())
+    return {k: v for k, v in state_dict.items() if k in model_keys}
+
+
 def load_from_checkpoint(
     fabric: lightning_fabric.Fabric,
     model: torch.nn.Module,
@@ -19,15 +24,32 @@ def load_from_checkpoint(
     load_full_checkpoint: bool = True,
 ) -> tuple[torch.nn.Module, custom_logging.Statistics, torch.optim.Optimizer]:
     """Loads the most appropriate checkpoint file and updates model state."""
-    checkpoint = {"model": model}
+    raw_checkpoint = torch.load(
+        checkpoint_file_to_resume_from,
+        map_location="cpu",
+        weights_only=False,
+    )
+    model_state = raw_checkpoint.get("model")
+    if model_state is not None:
+        filtered_model_state = _filter_state_dict_for_model(model_state, model)
+        incompatible = model.load_state_dict(filtered_model_state, strict=False)
+        if incompatible.unexpected_keys:
+            logging.info(
+                "Skipped %d unexpected keys from checkpoint (e.g. quantization metadata)",
+                len(incompatible.unexpected_keys),
+            )
     if load_full_checkpoint:
-        checkpoint.update({"optimizer": optimizer, "loss_statistics": {}})
-
-    fabric.load(checkpoint_file_to_resume_from, checkpoint, strict=True)
-    statistics = None
-    if load_full_checkpoint:
-        statistics = custom_logging.Statistics.from_dict(checkpoint["loss_statistics"])
-
+        optimizer_state = raw_checkpoint.get("optimizer")
+        if optimizer_state is not None:
+            optimizer.load_state_dict(optimizer_state)
+        loss_stats = raw_checkpoint.get("loss_statistics", {})
+        statistics = (
+            custom_logging.Statistics.from_dict(loss_stats)
+            if loss_stats and "sources" in loss_stats
+            else None
+        )
+    else:
+        statistics = None
     return model, statistics, optimizer
 
 

@@ -4,8 +4,7 @@ from absl import logging
 from tts.core import constants
 from tts.data import caching
 
-# Llama 3.1 8B Instruct and Llama 3.2 1B Instruct with speech tokens.
-_EXPECTED_VOCAB_SIZE = 193856
+_NUM_SPECIAL_SPEECH_TOKENS = 8
 
 
 def build_tokenizer(
@@ -28,11 +27,6 @@ def build_tokenizer(
         "Loaded [%s] tokenizer with [%d] tokens.", model_name, original_vocab_size
     )
 
-    expected_vocab_size = _EXPECTED_VOCAB_SIZE
-    if original_vocab_size == expected_vocab_size:
-        logging.info("Tokenizer already has the correct size.")
-        return tokenizer
-
     new_tokens = [
         constants.SPEECH_START_TOKEN,
         constants.SPEECH_END_TOKEN,
@@ -49,22 +43,6 @@ def build_tokenizer(
     num_added_tokens = tokenizer.add_tokens(sorted(new_tokens))
     new_vocab_size = len(tokenizer)
 
-    if new_vocab_size < expected_vocab_size:
-        num_extra_tokens = expected_vocab_size - new_vocab_size
-        extra_tokens = [f"<|extra_token_{i}|>" for i in range(num_extra_tokens)]
-        num_added_tokens += tokenizer.add_tokens(extra_tokens)
-        new_vocab_size = len(tokenizer)
-        logging.info(
-            "Added another [%d] token(s) to the tokenizer so the vocab size is [%d].",
-            num_extra_tokens,
-            new_vocab_size,
-        )
-
-    if new_vocab_size != expected_vocab_size:
-        raise ValueError(
-            f"Expected tokenizer size to be {expected_vocab_size}, "
-            f"but got {new_vocab_size}!"
-        )
     logging.info(
         "Added [%d] speech tokens to the tokenizer total. Final vocab size: [%d].",
         num_added_tokens,

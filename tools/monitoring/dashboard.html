@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TTS Training Dashboard</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: 'JetBrains Mono', 'Fira Code', monospace;
+            background: #0d1117;
+            color: #c9d1d9;
+            margin: 0;
+            padding: 20px;
+            line-height: 1.5;
+        }
+        h1 { color: #58a6ff; margin-bottom: 8px; }
+        .subtitle { color: #8b949e; margin-bottom: 24px; font-size: 14px; }
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+        .card {
+            background: #161b22;
+            border: 1px solid #30363d;
+            border-radius: 8px;
+            padding: 16px;
+        }
+        .card h3 {
+            color: #8b949e;
+            font-size: 12px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin: 0 0 8px 0;
+        }
+        .card .value {
+            font-size: 24px;
+            font-weight: 600;
+            color: #58a6ff;
+        }
+        .card .sub { font-size: 12px; color: #8b949e; margin-top: 4px; }
+        .log-container {
+            background: #0d1117;
+            border: 1px solid #30363d;
+            border-radius: 8px;
+            padding: 16px;
+            max-height: 400px;
+            overflow-y: auto;
+            font-size: 12px;
+        }
+        .log-line {
+            white-space: pre-wrap;
+            word-break: break-all;
+            margin: 2px 0;
+            color: #8b949e;
+        }
+        .log-line.train { color: #3fb950; }
+        .log-line.eval { color: #d29922; }
+        .log-line.error { color: #f85149; }
+        .refresh { font-size: 12px; color: #8b949e; margin-bottom: 8px; }
+        .pulse { animation: pulse 2s infinite; }
+        @keyframes pulse { 50% { opacity: 0.6; } }
+    </style>
+</head>
+<body>
+    <h1>TTS Training Dashboard</h1>
+    <p class="subtitle">Russian 50K · Live metrics</p>
+
+    <div class="grid">
+        <div class="card">
+            <h3>Start Time</h3>
+            <div class="value" id="start-time">—</div>
+            <div class="sub" id="elapsed">Elapsed: —</div>
+        </div>
+        <div class="card">
+            <h3>Estimated Time</h3>
+            <div class="value" id="eta">—</div>
+            <div class="sub" id="eta-sub">Remaining</div>
+        </div>
+        <div class="card">
+            <h3>Step</h3>
+            <div class="value" id="step">—</div>
+            <div class="sub" id="step-sub"></div>
+        </div>
+        <div class="card">
+            <h3>Train Loss</h3>
+            <div class="value" id="loss">—</div>
+            <div class="sub" id="loss-sub"></div>
+        </div>
+        <div class="card"> 
+            chmod 600 ~/.netrc
+            <h3>Eval Loss</h3>
+            <div class="value" id="eval-loss">—</div>
+            <div class="sub" id="eval-sub"></div>
+        </div>
+        <div class="card">
+            <h3>Epoch</h3>
+            <div class="value" id="epoch">—</div>
+            <div class="sub">Samples/sec: <span id="samples-sec">—</span></div>
+        </div>
+    </div>
+
+    <div class="refresh"><span class="pulse">●</span> Auto-refresh every 5s</div>
+    <div class="log-container" id="logs"></div>
+
+    <script>
+        function formatDuration(sec) {
+            if (sec == null || sec < 0) return '—';
+            const h = Math.floor(sec / 3600);
+            const m = Math.floor((sec % 3600) / 60);
+            const s = Math.floor(sec % 60);
+            return `${h}h ${m}m ${s}s`;
+        }
+
+        async function fetchMetrics() {
+            try {
+                const r = await fetch('/api/metrics');
+                const d = await r.json();
+                if (d.start_time) {
+                    document.getElementById('start-time').textContent = d.start_time;
+                }
+                if (d.estimated_remaining_sec != null) {
+                    document.getElementById('eta').textContent = formatDuration(d.estimated_remaining_sec);
+                    document.getElementById('eta-sub').textContent = `~${(d.latest_step / d.max_steps * 100).toFixed(1)}% done`;
+                }
+                if (d.train?.length) {
+                    const m = d.train[d.train.length - 1];
+                    const stepTime = m.train_step_time ?? d.step_time;
+                    if (stepTime && m.step) {
+                        const elapsedSec = m.step * stepTime;
+                        document.getElementById('elapsed').textContent = `Elapsed: ${formatDuration(elapsedSec)}`;
+                    }
+                    document.getElementById('step').textContent = (m.step?.toLocaleString() ?? '—') + (d.max_steps ? ` / ${d.max_steps.toLocaleString()}` : '');
+                    document.getElementById('loss').textContent = (m.train_vectorized_loss ?? m.train_total_loss)?.toFixed(4) ?? '—';
+                    document.getElementById('epoch').textContent = (m.train_epoch ?? 0).toFixed(2);
+                    document.getElementById('samples-sec').textContent = (m.train_total_samples_per_sec ?? 0).toFixed(2);
+                    document.getElementById('step-sub').textContent = `LR: ${(m.train_learning_rate ?? 0).toExponential(2)}`;
+                    document.getElementById('loss-sub').textContent = `accum: ${(m.train_accum_vectorized_loss ?? 0).toFixed(4)}`;
+                }
+                if (d.eval?.length) {
+                    const m = d.eval[d.eval.length - 1];
+                    document.getElementById('eval-loss').textContent = (m.eval_vectorized_loss ?? m.eval_total_loss)?.toFixed(4) ?? '—';
+                    document.getElementById('eval-sub').textContent = `Step ${m.step}`;
+                }
+            } catch (e) {}
+        }
+
+        async function fetchLogs() {
+            try {
+                const r = await fetch('/api/logs?lines=80');
+                const d = await r.json();
+                const el = document.getElementById('logs');
+                el.innerHTML = d.lines.map(line => {
+                    let cls = 'log-line';
+                    if (line.includes('Training step')) cls += ' train';
+                    else if (line.includes('Eval step')) cls += ' eval';
+                    else if (line.includes('error') || line.includes('Error')) cls += ' error';
+                    return `<div class="${cls}">${escapeHtml(line)}</div>`;
+                }).join('');
+                el.scrollTop = el.scrollHeight;
+            } catch (e) {}
+        }
+
+        function escapeHtml(s) {
+            const div = document.createElement('div');
+            div.textContent = s;
+            return div.innerHTML;
+        }
+
+        function refresh() {
+            fetchMetrics();
+            fetchLogs();
+        }
+
+        refresh();
+        setInterval(refresh, 5000);
+    </script>
+</body>
+</html>

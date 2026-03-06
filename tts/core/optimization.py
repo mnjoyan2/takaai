@@ -1,7 +1,9 @@
 import abc
 import math
 
+import bitsandbytes as bnb
 import torch
+from absl import logging
 
 
 class LrScheduler(metaclass=abc.ABCMeta):
@@ -57,9 +59,26 @@ def create_optimizer(
     learning_rate: float,
     betas: tuple[float, float],
     weight_decay: float,
+    use_8bit: bool = False,
 ) -> torch.optim.Optimizer:
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    total_params = sum(p.numel() for p in model.parameters())
+    trainable_count = sum(p.numel() for p in trainable_params)
+    logging.info(
+        "Optimizer: %d/%d trainable params (%.2f%%), use_8bit=%s",
+        trainable_count, total_params, 100 * trainable_count / total_params, use_8bit,
+    )
+
+    if use_8bit:
+        return bnb.optim.AdamW8bit(
+            trainable_params,
+            lr=learning_rate,
+            betas=betas,
+            weight_decay=weight_decay,
+        )
+
     return torch.optim.AdamW(
-        model.parameters(),
+        trainable_params,
         lr=learning_rate,
         betas=betas,
         weight_decay=weight_decay,

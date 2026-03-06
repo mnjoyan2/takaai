@@ -5,10 +5,7 @@ This script demonstrates how to load a trained TTS model checkpoint and generate
 speech from text using an audio prompt.
 
 Example usage:
-    python tools/serving/inference.py \
-        --model_checkpoint_path /path/to/your/trained_model \
-        --audio_encoder_path /path/to/encoder.pt \
-        --audio_decoder_path /path/to/decoder.pt \
+    uv run python tools/serving/inference.py \
         --prompt_wav_path /path/to/your_prompt.wav \
         --prompt_transcription "This is what the speaker says in the prompt." \
         --text "Hello, this is a test of the text-to-speech system." \
@@ -31,13 +28,16 @@ FLAGS = flags.FLAGS
 
 # Required flags
 _MODEL_CHECKPOINT_PATH = flags.DEFINE_string(
-    "model_checkpoint_path", None,
+    "model_checkpoint_path",
+    "/root/inworld-tts/experiments/russian_50k_20260302_185748/serving",
     "Path to trained model checkpoint directory (transformer format)")
 _AUDIO_ENCODER_PATH = flags.DEFINE_string(
-    "audio_encoder_path", None,
+    "audio_encoder_path",
+    "/root/inworld-tts/codec/xcodec2/ckpt/epoch=4-step=1400000.ckpt",
     "Path to audio encoder checkpoint")
 _AUDIO_DECODER_PATH = flags.DEFINE_string(
-    "audio_decoder_path", None,
+    "audio_decoder_path",
+    "/root/inworld-tts/codec/xcodec2/ckpt/epoch=4-step=1400000.ckpt",
     "Path to audio decoder checkpoint (must be in same directory as model_config.json)")
 _PROMPT_WAV_PATH = flags.DEFINE_string(
     "prompt_wav_path", None,
@@ -59,6 +59,9 @@ _USE_VLLM = flags.DEFINE_bool(
 _SEED = flags.DEFINE_integer(
     "seed", 42,
     "Random seed for inference")
+_DEVICE = flags.DEFINE_string(
+    "device", None,
+    "Force device (e.g. 'cpu' or 'cuda'). Auto-detected if not set.")
 
 
 def main(argv: list[str]) -> None:
@@ -74,8 +77,10 @@ def main(argv: list[str]) -> None:
     output_path = _OUTPUT_PATH.value
     use_vllm = _USE_VLLM.value
     seed = _SEED.value
-    # Initialize device
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if _DEVICE.value:
+        device = torch.device(_DEVICE.value)
+    else:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logging.info(f"Using device: {device}")
 
     # Load model components
@@ -100,11 +105,14 @@ def main(argv: list[str]) -> None:
                      len(tokenizer), time.time() - start_time)
 
         start_time = time.time()
+        model_kwargs = dict(torch_dtype=torch.float32 if device.type == "cpu" else torch.float16)
+        if device.type != "cpu":
+            model_kwargs["device_map"] = "auto"
         model = transformers.AutoModelForCausalLM.from_pretrained(
-            model_checkpoint_path,
-            torch_dtype=torch.float16,
-            device_map="auto"
+            model_checkpoint_path, **model_kwargs
         )
+        if device.type == "cpu":
+            model = model.to(device)
         model.eval()
         num_params = sum(p.numel() for p in model.parameters()) / 1e6
         logging.info("SpeechLM loaded with %.2fM parameters in %.2f seconds.",
@@ -138,13 +146,13 @@ def main(argv: list[str]) -> None:
 
     # Inference settings
     inference_settings = inferencing.InferenceSettings(
-        temperature=0.8,
-        max_tokens=1792,
-        min_tokens=10,
+        temperature=0.7,
+        max_tokens=2048,
+        min_tokens=100,
         top_p=1.0,
         top_k=50,
-        repetition_penalty=1.4,
-        frequency_penalty=0.4,
+        repetition_penalty=1.1,
+        frequency_penalty=0.0,
         seed=42,
     )
 
@@ -177,9 +185,6 @@ def main(argv: list[str]) -> None:
 
 if __name__ == "__main__":
     flags.mark_flags_as_required([
-        "model_checkpoint_path",
-        "audio_encoder_path",
-        "audio_decoder_path",
         "prompt_wav_path",
         "prompt_transcription",
         "text"

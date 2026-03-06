@@ -118,6 +118,7 @@ celerybeat.pid
 
 # Environments
 .env
+wandb.env
 .venv*
 env/
 venv/
@@ -173,3 +174,15 @@ evals/
 test-results.xml
 coverage.txt
 coverage.xml
+
+# Training data, experiments, and local scripts
+data/
+codec/
+experiments/
+audios/
+watchdog.log
+configs/russian_sft.json
+download_russian_50k.py
+download_russian_data.py
+download_russian_large.py
+download_sova.py

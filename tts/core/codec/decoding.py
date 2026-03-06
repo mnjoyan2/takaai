@@ -26,12 +26,12 @@ class DecoderConfig:
         with open(file) as f:
             config = json.load(f)
         return DecoderConfig(
-            model_type=config["model_type"],
+            model_type=config.get("model_type", "default"),
             sample_rate=config["sample_rate"],
             token_rate=config["token_rate"],
             hop_length=config["hop_length"],
-            upsample_factors=config["upsample_factors"],
-            kernel_sizes=config["kernel_sizes"],
+            upsample_factors=config.get("upsample_factors") or [],
+            kernel_sizes=config.get("kernel_sizes") or [],
         )
 
 
