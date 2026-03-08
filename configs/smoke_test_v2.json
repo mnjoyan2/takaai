@@ -1,0 +1,55 @@
+{
+    "training": {
+        "seed": 42,
+        "logging_steps": 1,
+        "eval_steps": 10,
+        "gradient_accumulation_steps": 1,
+        "gradient_clip_value": 1.0,
+        "learning_rate": 5e-05,
+        "betas": [0.9, 0.95],
+        "warmup_ratio": 0.05,
+        "batch_size": 1,
+        "weight_decay": 0.1,
+        "precision": "bf16",
+        "strategy": "ddp",
+        "gradient_checkpointing": true,
+        "num_workers": 1,
+        "max_steps": 20
+    },
+    "modeling": {
+        "parameters": {
+            "codebook_size": 65536,
+            "max_seq_len": 2048,
+            "model_name": "Qwen/Qwen2.5-1.5B-Instruct",
+            "enable_text_normalization": false
+        }
+    },
+    "checkpointing": {
+        "save_steps": 10,
+        "collect_health_stats": false,
+        "save_intermediate_generations": false,
+        "only_load_model_weights": false,
+        "keep_only_last_n_checkpoints": 2
+    },
+    "train_weighted_datasets": {
+        "/root/inworld-tts/data/russian_50k/vectorized": 1.0
+    },
+    "val_weighted_datasets": {
+        "/root/inworld-tts/data/russian_50k/vectorized": 1.0
+    },
+    "lora": {
+        "task_type": "CAUSAL_LM",
+        "r": 32,
+        "lora_alpha": 64,
+        "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        "lora_dropout": 0.05,
+        "bias": "none"
+    },
+    "dataset": {
+        "randomize_slider": 0,
+        "allowed_languages": ["ru", "en"],
+        "min_dnsmos_score": 0,
+        "min_sample_rate": 0,
+        "enable_rlhf_training": false
+    }
+}

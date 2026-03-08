@@ -190,7 +190,7 @@ def run_training(
         learning_rate=config.training.learning_rate,
         betas=config.training.betas,
         weight_decay=config.training.weight_decay,
-        use_8bit=is_lora,
+        use_8bit=True,
     )
     logging.info(
         "%s optimizer and cosine LR scheduler created with %d warmup steps.",

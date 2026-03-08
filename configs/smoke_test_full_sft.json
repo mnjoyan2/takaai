@@ -1,0 +1,47 @@
+{
+    "training": {
+        "seed": 42,
+        "logging_steps": 1,
+        "eval_steps": 10,
+        "gradient_accumulation_steps": 1,
+        "gradient_clip_value": 1.0,
+        "learning_rate": 1.5e-05,
+        "betas": [0.9, 0.95],
+        "warmup_ratio": 0.05,
+        "batch_size": 1,
+        "weight_decay": 0.1,
+        "precision": "bf16",
+        "strategy": "ddp",
+        "gradient_checkpointing": true,
+        "num_workers": 1,
+        "max_steps": 5
+    },
+    "modeling": {
+        "parameters": {
+            "codebook_size": 65536,
+            "max_seq_len": 2048,
+            "model_name": "meta-llama/Llama-3.2-1B-Instruct",
+            "enable_text_normalization": false
+        }
+    },
+    "checkpointing": {
+        "save_steps": 5,
+        "collect_health_stats": false,
+        "save_intermediate_generations": false,
+        "only_load_model_weights": false,
+        "keep_only_last_n_checkpoints": 1
+    },
+    "train_weighted_datasets": {
+        "/root/inworld-tts/data/russian_50k/vectorized": 1.0
+    },
+    "val_weighted_datasets": {
+        "/root/inworld-tts/data/russian_50k/vectorized": 1.0
+    },
+    "dataset": {
+        "randomize_slider": 0,
+        "allowed_languages": ["ru", "en"],
+        "min_dnsmos_score": 0,
+        "min_sample_rate": 0,
+        "enable_rlhf_training": false
+    }
+}

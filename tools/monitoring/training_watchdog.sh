@@ -9,15 +9,17 @@
 set -o pipefail
 
 WORK_DIR="/root/inworld-tts"
-CONFIG_PATH="configs/russian_50k_sft.json"
+CONFIG_PATH="configs/russian_50k_full_sft.json"
 EXPERIMENT_DIR="./experiments"
-RUN_NAME="russian_50k_20260304_134427"
+RUN_NAME="russian_50k_full_sft"
 LOG_FILE="/root/inworld-tts/training_russian_50k.log"
 WATCHDOG_LOG="/root/inworld-tts/watchdog.log"
 MAX_RESTARTS=10
 RESTART_DELAY=30
 HEALTH_CHECK_INTERVAL=60
 LEARNING_CHECK_INTERVAL=300
+QUALITY_GATE_STEPS="3000 5000 10000"
+QUALITY_GATE_DONE=""
 
 cd "$WORK_DIR"
 
@@ -94,6 +96,52 @@ start_training() {
     log "Training started with PID: $_STARTED_PID"
 }
 
+run_quality_gate_if_needed() {
+    local current_step
+    current_step=$(grep "Training step" "$LOG_FILE" | tail -1 | grep -oP 'step \K[0-9]+' || echo "0")
+
+    for gate_step in $QUALITY_GATE_STEPS; do
+        if [ "$current_step" -ge "$gate_step" ] && ! echo "$QUALITY_GATE_DONE" | grep -q "$gate_step"; then
+            QUALITY_GATE_DONE="$QUALITY_GATE_DONE $gate_step"
+
+            local exp_dir="$WORK_DIR/experiments/$RUN_NAME"
+            local nearest_ckpt=""
+            for ckpt in "$exp_dir"/checkpoint_*.pt; do
+                [ -f "$ckpt" ] && nearest_ckpt="$ckpt"
+            done
+
+            if [ -z "$nearest_ckpt" ]; then
+                log "QUALITY GATE step $gate_step: No checkpoint found, skipping"
+                return
+            fi
+
+            log "QUALITY GATE step $gate_step: Testing checkpoint $nearest_ckpt..."
+
+            local qg_output
+            qg_output=$(/venv/main/bin/python tools/monitoring/quality_gate.py "$nearest_ckpt" 2>&1)
+            local qg_exit=$?
+
+            local result_line
+            result_line=$(echo "$qg_output" | grep "QUALITY GATE:" | tail -1)
+            local expected_line
+            expected_line=$(echo "$qg_output" | grep "Expected:" | head -1)
+            local transcribed_line
+            transcribed_line=$(echo "$qg_output" | grep "Transcribed:" | head -1)
+
+            if [ "$qg_exit" -eq 0 ]; then
+                log "QUALITY GATE step $gate_step: PASS - $result_line"
+            elif [ "$qg_exit" -eq 1 ]; then
+                log "QUALITY GATE step $gate_step: WARN - $result_line"
+            else
+                log "QUALITY GATE step $gate_step: FAIL - $result_line"
+                log "  $expected_line"
+                log "  $transcribed_line"
+                log "  Model is not learning text-to-speech correctly."
+            fi
+        fi
+    done
+}
+
 check_learning_health() {
     local output
     output=$(/venv/main/bin/python tools/monitoring/health_check.py "$LOG_FILE" 2>&1)
@@ -138,6 +186,7 @@ monitor_process() {
         checks_since_learning=$((checks_since_learning + HEALTH_CHECK_INTERVAL))
         if [ "$checks_since_learning" -ge "$LEARNING_CHECK_INTERVAL" ]; then
             check_learning_health
+            run_quality_gate_if_needed
             checks_since_learning=0
         fi
     done

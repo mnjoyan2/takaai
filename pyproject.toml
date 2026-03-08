@@ -58,6 +58,7 @@ dependencies = [
     "openai",
     "google-genai",
     "bitsandbytes>=0.49.2",
+    "torchcodec>=0.10.0",
 ]
 
 [tool.hatch.build.targets.wheel]

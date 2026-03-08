@@ -14,6 +14,32 @@ from tts.utils import configuration, custom_logging
 
 _PERFORMANCE_METRICS_STEP_OFFSET = 5
 _LORA_GRAD_CHECK_STEP = 1
+_WEIGHT_CHECK_INTERVAL = 500
+_LORA_WEIGHT_MAX_THRESHOLD = 10.0
+
+
+def _check_lora_weight_health(model: torch.nn.Module, step: int) -> None:
+    """Monitors LoRA weight magnitudes to detect training instability early."""
+    exploded = []
+    for name, p in model.named_parameters():
+        if "lora_B" in name and p.requires_grad:
+            max_val = p.data.abs().max().item()
+            if max_val > _LORA_WEIGHT_MAX_THRESHOLD:
+                exploded.append((name, max_val))
+
+    if exploded:
+        for name, val in exploded[:5]:
+            logging.error(
+                "Step %d: LoRA weight explosion: %s abs_max=%.4f (threshold=%.1f)",
+                step, name.split(".")[-3] + "." + name.split(".")[-4], val, _LORA_WEIGHT_MAX_THRESHOLD,
+            )
+        raise RuntimeError(
+            f"FATAL: {len(exploded)} LoRA B parameters have exploded weights "
+            f"(abs_max > {_LORA_WEIGHT_MAX_THRESHOLD}). Training is unstable. "
+            f"Reduce learning rate or exclude problematic layers from LoRA."
+        )
+    else:
+        logging.info("Step %d: LoRA weight health OK (all within threshold).", step)
 
 
 def _verify_lora_gradients(model: torch.nn.Module) -> None:
@@ -323,6 +349,13 @@ def run(
 
         if statistics.step == _LORA_GRAD_CHECK_STEP and not runtime_error:
             _verify_lora_gradients(model)
+
+        if (
+            statistics.step > 0
+            and statistics.step % _WEIGHT_CHECK_INTERVAL == 0
+            and not runtime_error
+        ):
+            _check_lora_weight_health(model, statistics.step)
 
         if statistics.step >= total_training_steps:
             logging.info(
